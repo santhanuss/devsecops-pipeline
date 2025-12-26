@@ -3,11 +3,8 @@
 
 package dockerfile
 
-# METADATA
 # title: Dockerfile Security Policies
-# description: Comprehensive security policies for Docker container images
 # authors:
-# - DevSecOps Team
 
 import future.keywords.contains
 import future.keywords.if

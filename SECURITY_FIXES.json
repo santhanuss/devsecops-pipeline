@@ -1,9 +1,9 @@
 {
-  "timestamp": "2025-12-26T11:51:33.690849",
+  "timestamp": "2025-12-26T11:54:53.414925",
   "summary": {
     "total_fixes_applied": 0,
-    "manual_review_required": 4,
-    "critical_issues": 3,
+    "manual_review_required": 5,
+    "critical_issues": 4,
     "high_issues": 0,
     "medium_issues": 1
   },
@@ -38,6 +38,16 @@
       "severity": "MEDIUM",
       "auto_fixable": false,
       "description": "Use secrets module for cryptographic randomness"
+    },
+    {
+      "file_path": "app.py",
+      "line_number": 9,
+      "issue_type": "HARDCODED_PASSWORD",
+      "original": "PASSWORD = \"admin123\"",
+      "fixed": "<use environment variable>",
+      "severity": "CRITICAL",
+      "auto_fixable": false,
+      "description": "Hardcoded secret detected - move to environment variable"
     },
     {
       "file_path": "app.py",

@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y \
     curl \
     wget \
     vim \
-    netcat
+    netcat-openbsd
 
 # ISSUE 6: Not cleaning up apt cache (bloats image)
 # Missing: && rm -rf /var/lib/apt/lists/*
