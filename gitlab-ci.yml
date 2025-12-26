@@ -1,0 +1,396 @@
+# .gitlab-ci.yml
+# Complete DevSecOps Pipeline with Auto-Fix and Metrics
+
+stages:
+  - build
+  - security-scan
+  - policy-check
+  - auto-remediate
+  - deploy
+  - reporting
+
+variables:
+  IMAGE_NAME: "$CI_PROJECT_NAME:$CI_COMMIT_SHORT_SHA"
+  SECURITY_METRICS_DB: "security_metrics.db"
+
+##############################################################################
+# BUILD STAGE
+##############################################################################
+
+build:
+  stage: build
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  script:
+    - echo "🏗️ Building application..."
+    - docker build -t $IMAGE_NAME .
+    - docker save $IMAGE_NAME -o app-image.tar
+  artifacts:
+    paths:
+      - app-image.tar
+    expire_in: 1 hour
+  tags:
+    - docker
+
+unit-tests:
+  stage: build
+  image: python:3.11-slim
+  script:
+    - echo "🧪 Running unit tests..."
+    - pip install -r requirements.txt pytest --break-system-packages
+    - pytest tests/ -v --junitxml=test-results.xml || true
+  artifacts:
+    reports:
+      junit: test-results.xml
+  allow_failure: true
+
+##############################################################################
+# SECURITY SCANNING STAGE
+##############################################################################
+
+sast-scan:
+  stage: security-scan
+  image: returntocorp/semgrep:latest
+  script:
+    - echo "🔍 Running SAST scan with Semgrep..."
+    - semgrep scan --config=auto --json --output=semgrep-results.json . || true
+    - semgrep scan --config=auto --sarif --output=semgrep.sarif . || true
+    - |
+      if [ -f semgrep-results.json ]; then
+        HIGH_ISSUES=$(jq '[.results[] | select(.extra.severity=="ERROR")] | length' semgrep-results.json)
+        echo "Found $HIGH_ISSUES high-severity SAST issues"
+        if [ "$HIGH_ISSUES" -gt 10 ]; then
+          echo "❌ Too many high-severity issues found!"
+          exit 1
+        fi
+      fi
+  artifacts:
+    paths:
+      - semgrep-results.json
+      - semgrep.sarif
+    reports:
+      sast: semgrep.sarif
+    expire_in: 30 days
+  allow_failure: true
+
+dependency-scan:
+  stage: security-scan
+  image: python:3.11-slim
+  script:
+    - echo "📦 Scanning dependencies for vulnerabilities..."
+    - pip install pip-audit --break-system-packages
+    - pip-audit --format=json --output=pip-audit-results.json -r requirements.txt || true
+    - |
+      if [ -f pip-audit-results.json ]; then
+        VULNS=$(jq '.vulnerabilities | length' pip-audit-results.json)
+        echo "Found $VULNS vulnerable dependencies"
+      fi
+  artifacts:
+    paths:
+      - pip-audit-results.json
+    expire_in: 30 days
+  allow_failure: true
+
+container-scan:
+  stage: security-scan
+  image: aquasec/trivy:latest
+  script:
+    - echo "🐳 Scanning container image with Trivy..."
+    - trivy image --input app-image.tar --format json --output trivy-results.json --severity CRITICAL,HIGH,MEDIUM || true
+    - trivy image --input app-image.tar --format sarif --output trivy.sarif --severity CRITICAL,HIGH || true
+    - |
+      if [ -f trivy-results.json ]; then
+        CRITICAL=$(jq '[.Results[].Vulnerabilities[]? | select(.Severity=="CRITICAL")] | length' trivy-results.json)
+        echo "Found $CRITICAL critical container vulnerabilities"
+        if [ "$CRITICAL" -gt 5 ]; then
+          echo "❌ Too many critical vulnerabilities!"
+          exit 1
+        fi
+      fi
+  artifacts:
+    paths:
+      - trivy-results.json
+      - trivy.sarif
+    reports:
+      container_scanning: trivy.sarif
+    expire_in: 30 days
+  dependencies:
+    - build
+  allow_failure: true
+
+secret-detection:
+  stage: security-scan
+  image: zricethezav/gitleaks:latest
+  script:
+    - echo "🔐 Scanning for secrets with Gitleaks..."
+    - gitleaks detect --source . --report-path gitleaks-results.json --redact || true
+    - |
+      if [ -f gitleaks-results.json ]; then
+        SECRETS=$(jq 'length' gitleaks-results.json)
+        if [ "$SECRETS" -gt 0 ]; then
+          echo "❌ CRITICAL: $SECRETS secrets detected!"
+          cat gitleaks-results.json
+          exit 1
+        fi
+      fi
+  artifacts:
+    paths:
+      - gitleaks-results.json
+    expire_in: 30 days
+
+##############################################################################
+# POLICY-AS-CODE STAGE
+##############################################################################
+
+dockerfile-policy:
+  stage: policy-check
+  image: openpolicyagent/conftest:latest
+  script:
+    - echo "📋 Checking Dockerfile policies..."
+    - conftest test Dockerfile --policy dockerfile_policies.rego --output json > dockerfile-policy-results.json || true
+    - conftest test Dockerfile --policy dockerfile_policies.rego || POLICY_EXIT=$?
+    - |
+      if [ -f dockerfile-policy-results.json ]; then
+        FAILURES=$(jq '[.[] | .failures] | flatten | length' dockerfile-policy-results.json)
+        echo "Found $FAILURES policy violations"
+        if [ "$FAILURES" -gt 15 ]; then
+          echo "❌ Too many policy violations!"
+          exit 1
+        fi
+      fi
+  artifacts:
+    paths:
+      - dockerfile-policy-results.json
+    expire_in: 30 days
+  allow_failure: true
+
+k8s-policy:
+  stage: policy-check
+  image: openpolicyagent/conftest:latest
+  script:
+    - echo "☸️ Checking Kubernetes manifest policies..."
+    - |
+      if ls k8s/*.yaml 1> /dev/null 2>&1; then
+        conftest test k8s/*.yaml --policy k8s_policies.rego --output json > k8s-policy-results.json || true
+        conftest test k8s/*.yaml --policy k8s_policies.rego || true
+      else
+        echo "No K8s manifests found, skipping..."
+      fi
+  artifacts:
+    paths:
+      - k8s-policy-results.json
+    expire_in: 30 days
+  allow_failure: true
+
+##############################################################################
+# AUTO-REMEDIATION STAGE
+##############################################################################
+
+auto-fix:
+  stage: auto-remediate
+  image: python:3.11-slim
+  script:
+    - echo "🔧 Running auto-fix engine..."
+    - pip install --break-system-packages --quiet pip-audit
+    - apt-get update && apt-get install -y git curl
+    - python3 autofix_engine.py --path .
+    - |
+      if [ -f SECURITY_FIXES.json ]; then
+        FIXES=$(jq '.summary.total_fixes_applied' SECURITY_FIXES.json)
+        MANUAL=$(jq '.summary.manual_review_required' SECURITY_FIXES.json)
+        echo "✅ Applied $FIXES automatic fixes"
+        echo "⚠️ $MANUAL issues require manual review"
+        
+        # Create fix branch if fixes were applied
+        if [ "$FIXES" -gt 0 ]; then
+          git config user.email "devsecops-bot@company.com"
+          git config user.name "DevSecOps Auto-Fix Bot"
+          
+          BRANCH_NAME="security/autofix-$CI_COMMIT_SHORT_SHA"
+          git checkout -b $BRANCH_NAME
+          git add .
+          git commit -m "chore: auto-fix security issues [skip ci]
+
+Applied $FIXES automatic security fixes
+$MANUAL issues flagged for manual review
+
+See SECURITY_FIXES.md for details"
+          
+          # Push to repository (requires CI/CD variable: GITLAB_TOKEN)
+          git push https://oauth2:$GITLAB_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git $BRANCH_NAME
+          
+          echo "🌿 Created branch: $BRANCH_NAME"
+          echo "📝 Review and merge: $CI_PROJECT_URL/-/merge_requests/new?merge_request[source_branch]=$BRANCH_NAME"
+        fi
+      fi
+  artifacts:
+    paths:
+      - SECURITY_FIXES.json
+      - SECURITY_FIXES.md
+    expire_in: 30 days
+  dependencies:
+    - sast-scan
+    - dependency-scan
+    - dockerfile-policy
+  allow_failure: true
+  when: on_success
+
+##############################################################################
+# DEPLOYMENT STAGE
+##############################################################################
+
+deploy-local:
+  stage: deploy
+  image: docker:24-dind
+  services:
+    - docker:24-dind
+  script:
+    - echo "🚀 Deploying to local environment..."
+    - docker load -i app-image.tar
+    - docker-compose -f docker-compose.yml up -d
+    - echo "Application deployed at http://localhost:8080"
+  environment:
+    name: local
+    url: http://localhost:8080
+  dependencies:
+    - build
+  only:
+    - main
+    - develop
+
+deploy-k8s:
+  stage: deploy
+  image: bitnami/kubectl:latest
+  script:
+    - echo "☸️ Deploying to Kubernetes..."
+    - kubectl apply -f k8s/deployment.yaml
+    - kubectl apply -f k8s/service.yaml
+    - kubectl rollout status deployment/$CI_PROJECT_NAME
+  environment:
+    name: staging
+    kubernetes:
+      namespace: devsecops-demo
+  dependencies:
+    - build
+  only:
+    - main
+  when: manual
+
+##############################################################################
+# REPORTING STAGE
+##############################################################################
+
+collect-metrics:
+  stage: reporting
+  image: python:3.11-slim
+  script:
+    - echo "📊 Collecting security metrics..."
+    - pip install --break-system-packages --quiet pip-audit
+    - apt-get update && apt-get install -y git
+    - python3 security_metrics.py --collect
+    - python3 security_metrics.py --report --days 30
+    - python3 security_metrics.py --dashboard
+  artifacts:
+    paths:
+      - security_metrics.db
+      - dashboard.html
+    expire_in: 90 days
+  dependencies:
+    - sast-scan
+    - dependency-scan
+    - container-scan
+    - auto-fix
+  allow_failure: true
+
+generate-sbom:
+  stage: reporting
+  image: anchore/syft:latest
+  script:
+    - echo "📦 Generating Software Bill of Materials..."
+    - syft packages dir:. -o spdx-json > sbom-spdx.json
+    - syft packages dir:. -o cyclonedx-json > sbom-cyclonedx.json
+  artifacts:
+    paths:
+      - sbom-spdx.json
+      - sbom-cyclonedx.json
+    expire_in: 90 days
+
+security-report:
+  stage: reporting
+  image: python:3.11-slim
+  script:
+    - echo "📄 Generating comprehensive security report..."
+    - |
+      cat > security-report.md << 'EOF'
+      # 🛡️ Security Scan Report
+      
+      **Pipeline:** $CI_PIPELINE_ID  
+      **Commit:** $CI_COMMIT_SHORT_SHA  
+      **Branch:** $CI_COMMIT_REF_NAME  
+      **Date:** $(date -u)
+      
+      ## 📊 Executive Summary
+      
+      EOF
+    - |
+      # Add SAST summary
+      if [ -f semgrep-results.json ]; then
+        echo "### Static Application Security Testing (SAST)" >> security-report.md
+        jq -r '.results | group_by(.extra.severity) | map({severity: .[0].extra.severity, count: length}) | .[] | "- \(.severity): \(.count) issues"' semgrep-results.json >> security-report.md
+        echo "" >> security-report.md
+      fi
+    - |
+      # Add dependency summary
+      if [ -f pip-audit-results.json ]; then
+        echo "### Dependency Vulnerabilities" >> security-report.md
+        VULN_COUNT=$(jq '.vulnerabilities | length' pip-audit-results.json)
+        echo "- Total vulnerable dependencies: $VULN_COUNT" >> security-report.md
+        echo "" >> security-report.md
+      fi
+    - |
+      # Add container summary
+      if [ -f trivy-results.json ]; then
+        echo "### Container Vulnerabilities" >> security-report.md
+        jq -r '.Results[]?.Vulnerabilities[]? | "\(.Severity): \(.VulnerabilityID) - \(.PkgName)"' trivy-results.json | sort | uniq -c | head -10 >> security-report.md
+        echo "" >> security-report.md
+      fi
+    - |
+      # Add auto-fix summary
+      if [ -f SECURITY_FIXES.json ]; then
+        echo "### Auto-Remediation" >> security-report.md
+        FIXES=$(jq '.summary.total_fixes_applied' SECURITY_FIXES.json)
+        MANUAL=$(jq '.summary.manual_review_required' SECURITY_FIXES.json)
+        echo "- ✅ Automatic fixes applied: $FIXES" >> security-report.md
+        echo "- ⚠️ Manual review required: $MANUAL" >> security-report.md
+        echo "" >> security-report.md
+      fi
+    - cat security-report.md
+  artifacts:
+    paths:
+      - security-report.md
+    expire_in: 90 days
+  dependencies:
+    - sast-scan
+    - dependency-scan
+    - container-scan
+    - auto-fix
+
+##############################################################################
+# FAILURE NOTIFICATION
+##############################################################################
+
+notify-failure:
+  stage: reporting
+  image: curlimages/curl:latest
+  script:
+    - |
+      echo "🚨 Security pipeline failed - sending notification..."
+      # Send to Slack, email, or incident management system
+      # Example: curl -X POST -H 'Content-type: application/json' \
+      #   --data '{"text":"Security scan failed for '"$CI_PROJECT_NAME"'"}' \
+      #   $SLACK_WEBHOOK_URL
+  when: on_failure
+  only:
+    - main
+    - develop
