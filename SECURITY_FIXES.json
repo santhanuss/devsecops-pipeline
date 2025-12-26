@@ -1,0 +1,53 @@
+{
+  "timestamp": "2025-12-26T11:51:33.690849",
+  "summary": {
+    "total_fixes_applied": 0,
+    "manual_review_required": 4,
+    "critical_issues": 3,
+    "high_issues": 0,
+    "medium_issues": 1
+  },
+  "fixes_applied": [],
+  "manual_review": [
+    {
+      "file_path": "vulnerable_app.py",
+      "line_number": 14,
+      "issue_type": "HARDCODED_PASSWORD",
+      "original": "PASSWORD = \"SuperSecret123!\"",
+      "fixed": "<use environment variable>",
+      "severity": "CRITICAL",
+      "auto_fixable": false,
+      "description": "Hardcoded secret detected - move to environment variable"
+    },
+    {
+      "file_path": "vulnerable_app.py",
+      "line_number": 15,
+      "issue_type": "HARDCODED_API_KEY",
+      "original": "API_KEY = \"sk-1234567890abcdef1234567890abcdef\"",
+      "fixed": "<use environment variable>",
+      "severity": "CRITICAL",
+      "auto_fixable": false,
+      "description": "Hardcoded secret detected - move to environment variable"
+    },
+    {
+      "file_path": "vulnerable_app.py",
+      "line_number": 0,
+      "issue_type": "INSECURE_RANDOM",
+      "original": "random.random()",
+      "fixed": "secrets.SystemRandom()",
+      "severity": "MEDIUM",
+      "auto_fixable": false,
+      "description": "Use secrets module for cryptographic randomness"
+    },
+    {
+      "file_path": "app.py",
+      "line_number": 8,
+      "issue_type": "HARDCODED_API_KEY",
+      "original": "API_KEY = \"sk-1234567890abcdef\"",
+      "fixed": "<use environment variable>",
+      "severity": "CRITICAL",
+      "auto_fixable": false,
+      "description": "Hardcoded secret detected - move to environment variable"
+    }
+  ]
+}

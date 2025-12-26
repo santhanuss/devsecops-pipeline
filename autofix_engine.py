@@ -390,7 +390,7 @@ class AutoFixEngine:
         
         if self.fixes_applied:
             md_lines.append("\n## ✅ Automatically Fixed Issues\n")
-            for fix in self.fixes_applied:
+            for fix in [asdict(f) for f in self.fixes_applied]:
                 md_lines.extend([
                     f"### {fix['issue_type']} - {fix['severity']}",
                     f"**File:** `{fix['file_path']}` (Line {fix['line_number']})",
@@ -403,7 +403,7 @@ class AutoFixEngine:
         
         if self.manual_review:
             md_lines.append("\n## ⚠️  Issues Requiring Manual Review\n")
-            for fix in self.manual_review:
+            for fix in [asdict(f) for f in self.manual_review]:
                 md_lines.extend([
                     f"### {fix['issue_type']} - {fix['severity']}",
                     f"**File:** `{fix['file_path']}`",

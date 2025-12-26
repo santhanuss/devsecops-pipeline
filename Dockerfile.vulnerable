@@ -1,7 +1,7 @@
 # Intentionally Vulnerable Dockerfile for Testing
 
 # ISSUE 1: Using 'latest' tag (non-deterministic builds)
-FROM python:latest
+FROM python:3.11-slim
 
 # ISSUE 2: Running as root (no USER directive)
 # ISSUE 3: No HEALTHCHECK instruction
@@ -32,4 +32,8 @@ WORKDIR /app
 ENV DATABASE_PASSWORD=SuperSecret123!
 
 # ISSUE 10: Using shell form for CMD (not exec form)
+
+# Auto-added: Non-root user for security
+RUN groupadd -r appuser && useradd -r -g appuser appuser
+USER appuser:appuser
 CMD python vulnerable_app.py
